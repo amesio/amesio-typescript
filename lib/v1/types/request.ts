@@ -6,9 +6,9 @@
  * Module dependencies
  */
 
-import { type EventsCreateEvent } from './request/events-create-event';
-import { type EventsCreateEventInvite } from './request/events-create-event-invite';
-import { type UsersWhoami } from './request/users-whoami';
+import { type ClientV1EventsCreateEvent } from './request/client-v1-events-create-event';
+import { type ClientV1EventsCreateEventInvite } from './request/client-v1-events-create-event-invite';
+import { type ClientV1UsersWhoami } from './request/client-v1-users-whoami';
 
 /*
  * Module types
@@ -18,6 +18,6 @@ import { type UsersWhoami } from './request/users-whoami';
  * Union of all API request types supported by the SDK.
  */
 export type Request =
-  | EventsCreateEvent
-  | EventsCreateEventInvite
-  | UsersWhoami
+  | ClientV1EventsCreateEvent
+  | ClientV1EventsCreateEventInvite
+  | ClientV1UsersWhoami

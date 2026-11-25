@@ -6,7 +6,8 @@
  * Module dependencies
  */
 
-import axios, {
+import axios from 'axios';
+import {
   type AxiosRequestConfig,
   type RawAxiosRequestHeaders,
 } from 'axios';
@@ -45,6 +46,23 @@ export type CommandOptions<Request extends CommandRequest> = {
   input: CommandInput<Request>;
   contentType?: string;
   multipartFields?: MultipartFieldConfig[];
+  /**
+   * Host for this one command, overriding the client's own.
+   *
+   * Absent — the normal case — the request goes wherever the client was built
+   * to point. Present, it wins for this request alone, which is how a subset of
+   * routes reaches a different host without a second client: one broker, one
+   * interceptor chain, one compression layer, one `X-User-Agent`.
+   */
+  endpoint?: string;
+  /**
+   * Send this host's cookies with this one command (CORS credentials).
+   *
+   * Absent — the normal case — the request is byte for byte what it was before.
+   * Present, axios sends cookies on the xhr adapter and `credentials: 'include'`
+   * on the fetch adapter, which only the routes that read a cookie should ask for.
+   */
+  withCredentials?: boolean;
 };
 
 /**
@@ -72,12 +90,20 @@ export type CommandOutput<Request extends CommandRequest, Options extends {
  */
 
 /**
- * Regex pattern for matching path parameter placeholders.
+ * Regex pattern for matching path parameter placeholders. The braces are escaped
+ * so they are unambiguous literals: Hermes (React Native / Android) parses a bare
+ * leading `{` as a quantifier and rejects the pattern at runtime, whereas V8/JSC
+ * treat it as a literal. `\{ ... \}` is a literal in every engine.
  */
-const pathParamsRe = /{([a-zA-Z0-9]+)}/g;
+const pathParamsRe = /\{([a-zA-Z0-9]+)\}/g;
 
 /**
  * Replaces path parameter placeholders with actual values.
+ *
+ * Each value is percent-encoded as one path segment: pasted raw, a `/` would add
+ * a segment (and `..` climb to another route), a `?` would start the query and
+ * a `#` the fragment, so a caller-supplied id could address a different
+ * endpoint than the one this command names.
  *
  * @param path - The URL path template containing placeholder variables
  * @param params - Optional map of parameter names to their replacement values
@@ -88,7 +114,7 @@ const compilePath = (path: string, params?: Record<string, any>): string => {
     return path;
   }
 
-  return path.replaceAll(pathParamsRe, (match, key) => params[key]);
+  return path.replace(pathParamsRe, (match, key) => encodeURIComponent(String(params[key])));
 };
 
 /**
@@ -103,15 +129,9 @@ const buildFormData = (
   fields: MultipartFieldConfig[]
 ): FormData => {
   const formData = new FormData();
-  const fieldMap = new Map(fields.map((f) => [
-    f.name,
-    f,
-  ]));
+  const fieldMap = new Map(fields.map((f) => [f.name, f]));
 
-  for (const [
-    key,
-    value,
-  ] of Object.entries(body)) {
+  for (const [key, value] of Object.entries(body)) {
     if (value === undefined || value === null) {
       continue;
     }
@@ -125,23 +145,11 @@ const buildFormData = (
       if (fileValue.buffer instanceof Blob) {
         blob = fileValue.buffer;
       } else if (fileValue.buffer instanceof ArrayBuffer) {
-        blob = new Blob([
-          fileValue.buffer,
-        ], {
-          type: fileValue.mimeType, 
-        });
+        blob = new Blob([fileValue.buffer], { type: fileValue.mimeType });
       } else if (typeof Buffer !== 'undefined' && Buffer.isBuffer(fileValue.buffer)) {
-        blob = new Blob([
-          new Uint8Array(fileValue.buffer),
-        ], {
-          type: fileValue.mimeType, 
-        });
+        blob = new Blob([new Uint8Array(fileValue.buffer)], { type: fileValue.mimeType });
       } else {
-        blob = new Blob([
-fileValue.buffer as any,
-        ], {
-          type: fileValue.mimeType, 
-        });
+        blob = new Blob([fileValue.buffer as any], { type: fileValue.mimeType });
       }
 
       formData.append(key, blob, fileValue.filename || key);
@@ -192,6 +200,16 @@ export class Command<
   multipartFields?: MultipartFieldConfig[];
 
   /**
+   * Host override for this command, applied as the request's base URL.
+   */
+  endpoint?: string;
+
+  /**
+   * Whether this command sends the host's cookies (CORS credentials).
+   */
+  withCredentials?: boolean;
+
+  /**
    * Creates a new Command with the given path, method, and input options.
    *
    * @param options - Configuration options including path, method, input, and optional multipart settings
@@ -202,6 +220,8 @@ export class Command<
     this.input = options.input;
     this.contentType = options.contentType;
     this.multipartFields = options.multipartFields;
+    this.endpoint = options.endpoint;
+    this.withCredentials = options.withCredentials;
   }
 
   /**
@@ -225,6 +245,16 @@ export class Command<
       data: isMultipart
         ? buildFormData(body, this.multipartFields!)
         : body,
+      // Per-request base URL beats the instance's, by axios's own merge rules.
+      // Omitted entirely when unset, so a command that names no host is byte
+      // for byte the request it was before this option existed.
+      ...(this.endpoint ? {
+        baseURL: this.endpoint,
+      } : {}),
+      // Same rule: absent unless asked for, so no other request changes shape.
+      ...(this.withCredentials ? {
+        withCredentials: true,
+      } : {}),
     };
 
     try {
